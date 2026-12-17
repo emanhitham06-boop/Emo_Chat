@@ -1,30 +1,37 @@
-
 import javafx.geometry.*;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
-import javafx.scene.shape.Circle;
 import javafx.scene.paint.Color;
+import javafx.scene.shape.Circle;
+import java.util.*;
 
 public class ChatList {
 
     private final VBox leftSide;
-    private VBox accountsList;
+    private final VBox accountsList;
     private final TextField searchField;
-    private Label menuIcon;
-    private ContextMenu contextMenu;
-    private final java.util.ArrayList<String> allContacts;
     private final ChatApp app;
     private final ChatArea chatArea;
-    private HBox generalItem;
-    private static int contactCounter = 0;
-    private static final int[] unreadCounters = new int[51];
-    private final java.util.HashMap<String, Integer> contactIds = new java.util.HashMap<>();
-    private final java.util.HashMap<String, Label> badgeLabels = new java.util.HashMap<>();
-    private final java.util.HashMap<String, StackPane> badgeContainers = new java.util.HashMap<>();
+    private final String loggedInUser;
+    private final network socialNetwork = new network();
+
+    private boolean showingFriendsTab = false;
+    private boolean showingSpamList = false; // للتحكم في فتح وقفل قائمة السبام
+    private final Set<String> spamSenders = new LinkedHashSet<>();
+    private final HashMap<String, Integer> unreadCounters = new HashMap<>();
+    private final HashMap<String, Label> badgeLabels = new HashMap<>();
+    private final HashMap<String, StackPane> badgeContainers = new HashMap<>();
+
+    private final Button btnChatsTab;
+    private final Button btnFriendsTab;
 
     public ChatList(ChatApp app, String User, ChatArea chatArea) {
         this.app = app;
+        this.loggedInUser = User;
         this.chatArea = chatArea;
+
+        socialNetwork.loadFromDatabase(loggedInUser);
+        loadSpamSendersFromHistory();
 
         leftSide = new VBox();
         leftSide.setPrefWidth(400);
@@ -33,206 +40,310 @@ public class ChatList {
         HBox topBar = new HBox(15);
         topBar.setAlignment(Pos.CENTER_LEFT);
         topBar.setPadding(new Insets(15));
-        topBar.setStyle("-fx-border-color: transparent transparent #000000 transparent; -fx-border-width: 1;");
 
-        //menu &search
-        menuIcon = new Label("\u2630");
+        Label menuIcon = new Label("\u2630");
         menuIcon.setStyle("-fx-font-size: 24px; -fx-text-fill: #ffffff; -fx-cursor: hand;");
 
         searchField = new TextField();
         searchField.setPromptText("\uD83D\uDD0D search");
         searchField.setStyle("-fx-background-radius: 20; -fx-background-color: #f4f6fa;");
         HBox.setHgrow(searchField, Priority.ALWAYS);
-
         topBar.getChildren().addAll(menuIcon, searchField);
 
-        // Accounts List
-        accountsList = new VBox();
+        btnChatsTab = new Button("Chats");
+        btnFriendsTab = new Button("Friends");
+        btnChatsTab.setMaxWidth(Double.MAX_VALUE);
+        btnFriendsTab.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(btnChatsTab, Priority.ALWAYS);
+        HBox.setHgrow(btnFriendsTab, Priority.ALWAYS);
 
-        // General for group chat
-        generalItem = createItems("General", true);  // true تعني المحدد افتراضياً
-        generalItem.setOnMouseClicked(e -> handleContactClick("General", generalItem));
-        accountsList.getChildren().add(generalItem);
+        HBox tabsBar = new HBox(5, btnChatsTab, btnFriendsTab);
+        tabsBar.setPadding(new Insets(0, 15, 10, 15));
 
-        // users fom database
-        allContacts = DatabaseConnection.getAllUsersFromDB();
-
-        for (String contact : allContacts) {
-            if (!contact.equalsIgnoreCase(User) && !contact.equalsIgnoreCase("General")) {
-                if (contactCounter < 51) {
-                    contactIds.put(contact, contactCounter++); // بنديله الرقم الستاتيك هنا
-                }
-                addContactToList(contact);
-
-                contactIds.put("General", contactCounter++);
-
-            }
-        }
-
-        searchField.textProperty().addListener((obs, oldVal, newVal) -> {
-            accountsList.getChildren().clear();
-            accountsList.getChildren().add(generalItem);
-
-            for (String contact : allContacts) {
-                if (!contact.equalsIgnoreCase(User) && !contact.equalsIgnoreCase("General")
-                        && contact.toLowerCase().contains(newVal.toLowerCase())) {
-                    addContactToList(contact);
-                }
-            }
+        btnChatsTab.setOnAction(e -> {
+            showingFriendsTab = false;
+            socialNetwork.loadFromDatabase(loggedInUser);
+            loadSpamSendersFromHistory();
+            updateTabStyles();
+            renderCurrentView();
+        });
+        btnFriendsTab.setOnAction(e -> {
+            showingFriendsTab = true;
+            socialNetwork.loadFromDatabase(loggedInUser);
+            updateTabStyles();
+            renderCurrentView();
         });
 
+        accountsList = new VBox(2);
         ScrollPane leftScroll = new ScrollPane(accountsList);
         leftScroll.setFitToWidth(true);
-        leftScroll.setPannable(true);
-        leftScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
         leftScroll.setStyle("-fx-background: white; -fx-background-color: white;");
         VBox.setVgrow(leftScroll, Priority.ALWAYS);
-        leftSide.getChildren().addAll(topBar, leftScroll);
 
-        // Menu Setup 
-        contextMenu = new ContextMenu();
+        leftSide.getChildren().addAll(topBar, tabsBar, leftScroll);
+
+        ContextMenu contextMenu = new ContextMenu();
         HBox profileHeader = new HBox(10, new Circle(15, Color.LIGHTGRAY), new Label(User));
         profileHeader.setAlignment(Pos.CENTER_LEFT);
         profileHeader.setPadding(new Insets(10));
-        CustomMenuItem profileItem = new CustomMenuItem(profileHeader);
-
         MenuItem logoutItem = new MenuItem("Log Out");
         logoutItem.setStyle("-fx-text-fill: red;");
-        logoutItem.setOnAction(e -> {
-            app.showWelcomeScreen();
-        });
-
-        contextMenu.getItems().addAll(profileItem, new SeparatorMenuItem(), logoutItem);
+        logoutItem.setOnAction(e -> app.showWelcomeScreen());
+        contextMenu.getItems().addAll(new CustomMenuItem(profileHeader), new SeparatorMenuItem(), logoutItem);
         menuIcon.setOnMouseClicked(e -> contextMenu.show(menuIcon, e.getScreenX(), e.getScreenY()));
+
+        searchField.textProperty().addListener((obs, oldVal, newVal) -> renderCurrentView());
+
+        updateTabStyles();
+        renderCurrentView();
     }
 
-    // Click on CONTACT
-private void handleContactClick(String contact, HBox contactItem) {
-    for (javafx.scene.Node node : accountsList.getChildren()) {
-        node.setStyle("-fx-background-color: white;");
+    private void updateTabStyles() {
+        String active = "-fx-background-color: white; -fx-text-fill: #1565C0; -fx-font-weight: bold; -fx-background-radius: 15;";
+        String inactive = "-fx-background-color: transparent; -fx-text-fill: white; -fx-font-weight: bold; -fx-border-color: white; -fx-border-radius: 15;";
+        btnChatsTab.setStyle(showingFriendsTab ? inactive : active);
+        btnFriendsTab.setStyle(showingFriendsTab ? active : inactive);
     }
-    contactItem.setStyle("-fx-background-color: #eef2f9;");
-    
-    Color circleColor = Color.GRAY; // لون افتراضي كأمان
-    if (contactItem.getChildren().get(0) instanceof HBox) {
-        HBox leftSection = (HBox) contactItem.getChildren().get(0);
-        if (!leftSection.getChildren().isEmpty() && leftSection.getChildren().get(0) instanceof Circle) {
-            circleColor = (Color) ((Circle) leftSection.getChildren().get(0)).getFill();
+
+    private void loadSpamSendersFromHistory() {
+        spamSenders.clear();
+        ArrayList<Object[]> history = DatabaseConnection.getMessageHistory();
+        for (Object[] item : history) {
+            Message msg = (Message) item[0];
+            if ("PRIVATE".equals(msg.getChatType()) && loggedInUser.equalsIgnoreCase(msg.getRecipient())) {
+                String sender = msg.getSender();
+                if (sender != null && !sender.equalsIgnoreCase(loggedInUser) && !socialNetwork.areFriends(loggedInUser, sender)) {
+                    spamSenders.add(sender);
+                }
+            }
         }
-    } else if (contactItem.getChildren().get(0) instanceof Circle) {
-        circleColor = (Color) ((Circle) contactItem.getChildren().get(0)).getFill();
     }
 
-    if (chatArea != null) {
-        chatArea.switchChat(contact, circleColor);
-    }
-
-    if (app.getClient() != null) {
-        if (contact.equals("General")) {
-            app.getClient().setCurrentChatType("GROUP");
-            app.getClient().setCurrentRecipient(null);
+    public void onMessageReceivedFrom(String sender) {
+        if (sender == null || sender.equalsIgnoreCase(loggedInUser)) {
+            return; // ممنوع تحط نفسك في السبام
+        }
+        socialNetwork.loadFromDatabase(loggedInUser);
+        if (!socialNetwork.areFriends(loggedInUser, sender)) {
+            spamSenders.add(sender);
         } else {
-            app.getClient().setCurrentChatType("PRIVATE");
-            app.getClient().setCurrentRecipient(contact);
+            spamSenders.remove(sender);
+        }
+        javafx.application.Platform.runLater(this::renderCurrentView);
+    }
+
+    private void renderCurrentView() {
+        accountsList.getChildren().clear();
+        String query = searchField.getText().trim().toLowerCase();
+        user me = socialNetwork.getCurrentUser();
+        if (me == null) return;
+
+        if (!query.isEmpty()) {
+            addSectionHeader("Search Results");
+            for (String uname : DatabaseConnection.getAllUsersFromDB()) {
+                if (uname.equalsIgnoreCase(loggedInUser)) continue;
+                if (uname.toLowerCase().contains(query)) {
+                    accountsList.getChildren().add(createSearchUserRow(uname));
+                }
+            }
+            return;
+        }
+
+        if (!showingFriendsTab) {
+            // 1. زرار Spam فوق Friends Chats
+            Button btnSpamHeader = new Button(
+                (showingSpamList ? "▼ " : "▶ ") + "Spam (" + spamSenders.size() + ")"
+            );
+            btnSpamHeader.setMaxWidth(Double.MAX_VALUE);
+            btnSpamHeader.setAlignment(Pos.CENTER_LEFT);
+            btnSpamHeader.setPadding(new Insets(10, 12, 10, 12));
+            btnSpamHeader.setStyle(
+                "-fx-background-color: #FFF3E0; -fx-text-fill: #E65100; -fx-font-weight: bold; "
+                + "-fx-cursor: hand; -fx-border-color: #FFE0B2; -fx-border-width: 0 0 1 0;"
+            );
+            btnSpamHeader.setOnAction(e -> {
+                showingSpamList = !showingSpamList;
+                renderCurrentView();
+            });
+            accountsList.getChildren().add(btnSpamHeader);
+
+            // عرض شاتات السبام فقط لما تضغطي على الزرار
+            if (showingSpamList) {
+                if (spamSenders.isEmpty()) {
+                    Label empty = new Label("No spam messages");
+                    empty.setStyle("-fx-text-fill: #888; -fx-font-size: 12px;");
+                    empty.setPadding(new Insets(8, 20, 8, 20));
+                    accountsList.getChildren().add(empty);
+                } else {
+                    for (String s : spamSenders) {
+                        accountsList.getChildren().add(createChatRow(s));
+                    }
+                }
+            }
+
+            // 2. بعدها Friends Chats
+            addSectionHeader("Friends Chats");
+            for (user f : me.getFriends()) {
+                accountsList.getChildren().add(createChatRow(f.getUsername()));
+            }
+        } else {
+            addSectionHeader("Friend Requests (" + me.getIncomingRequests().size() + ")");
+            for (user u : me.getIncomingRequests()) {
+                accountsList.getChildren().add(createActionRow(u.getUsername(), "Accept", "Reject",
+                    () -> { socialNetwork.acceptFriendRequest(me, u); spamSenders.remove(u.getUsername()); renderCurrentView(); },
+                    () -> { socialNetwork.rejectFriendRequest(me, u); renderCurrentView(); }));
+            }
+
+            addSectionHeader("Friends (" + me.getFriends().size() + ")");
+            for (user u : me.getFriends()) {
+                accountsList.getChildren().add(createActionRow(u.getUsername(), "Chat", "Remove",
+                    () -> openChatWith(u.getUsername()),
+                    () -> { socialNetwork.removeFriend(me, u); renderCurrentView(); }));
+            }
+
+            addSectionHeader("Pending (" + me.getPendingRequests().size() + ")");
+            for (user u : me.getPendingRequests()) {
+                accountsList.getChildren().add(createSingleActionRow(u.getUsername(), "Cancel",
+                    () -> { socialNetwork.cancelFriendRequest(me, u); renderCurrentView(); }));
+            }
+
+            List<user> suggestions = socialNetwork.getPeopleYouMayKnow(me);
+            addSectionHeader("People You May Know (" + suggestions.size() + ")");
+            for (user u : suggestions) {
+                accountsList.getChildren().add(createSingleActionRow(u.getUsername(), "Add Friend",
+                    () -> { socialNetwork.sendFriendRequest(me, u); renderCurrentView(); }));
+            }
         }
     }
 
-    Integer id = contactIds.get(contact);
-    if (id != null) {
-        unreadCounters[id] = 0; 
-        StackPane container = badgeContainers.get(contact);
-        if (container != null) {
-            container.setVisible(false); 
+    // هنا أي يوزر في البحث تقدرِ تفتحي معاه Chat حتى لو مش صديقك
+    private HBox createSearchUserRow(String targetUsername) {
+        user me = socialNetwork.getCurrentUser();
+        user other = socialNetwork.getUserByUsername(targetUsername);
+        if (other == null) {
+            socialNetwork.loadFromDatabase(loggedInUser);
+            other = socialNetwork.getUserByUsername(targetUsername);
+        }
+        final user target = other;
+        if (me == null || target == null) return new HBox(new Label(targetUsername));
+
+        if (me.getOutEdges().contains(target) && me.getInEdges().contains(target)) {
+            return createActionRow(targetUsername, "Chat", "Remove",
+                () -> openChatWith(targetUsername),
+                () -> { socialNetwork.removeFriend(me, target); renderCurrentView(); });
+        } else if (me.getOutEdges().contains(target)) {
+            return createActionRow(targetUsername, "Chat", "Cancel",
+                () -> openChatWith(targetUsername),
+                () -> { socialNetwork.cancelFriendRequest(me, target); renderCurrentView(); });
+        } else if (me.getInEdges().contains(target)) {
+            return createThreeActionRow(targetUsername, "Chat", "Accept", "Reject",
+                () -> openChatWith(targetUsername),
+                () -> { socialNetwork.acceptFriendRequest(me, target); spamSenders.remove(targetUsername); renderCurrentView(); },
+                () -> { socialNetwork.rejectFriendRequest(me, target); renderCurrentView(); });
+        } else {
+            return createActionRow(targetUsername, "Chat", "Add Friend",
+                () -> openChatWith(targetUsername),
+                () -> { socialNetwork.sendFriendRequest(me, target); renderCurrentView(); });
         }
     }
-}
-    
-public void incrementUnreadCount(String contactName) {
-    Integer id = contactIds.get(contactName);
-    if (id != null) {
-        unreadCounters[id]++; 
-        
+
+    private void openChatWith(String username) {
+        if (chatArea != null) chatArea.switchChat(username, Color.GRAY);
+        if (app.getClient() != null) {
+            app.getClient().setCurrentChatType("PRIVATE");
+            app.getClient().setCurrentRecipient(username);
+        }
+        unreadCounters.put(username, 0);
+        StackPane container = badgeContainers.get(username);
+        if (container != null) container.setVisible(false);
+    }
+
+    public void incrementUnreadCount(String contactName) {
+        if (contactName == null || contactName.equalsIgnoreCase(loggedInUser)) return;
+        int count = unreadCounters.getOrDefault(contactName, 0) + 1;
+        unreadCounters.put(contactName, count);
         javafx.application.Platform.runLater(() -> {
             Label label = badgeLabels.get(contactName);
             StackPane container = badgeContainers.get(contactName);
-            
             if (label != null && container != null) {
-                label.setText(String.valueOf(unreadCounters[id]));
-                if (unreadCounters[id] > 0) {
-                    container.setVisible(true); 
-                }
+                label.setText(String.valueOf(count));
+                container.setVisible(true);
             }
         });
     }
-}
 
-public String getCurrentActiveChat() {
-    return chatArea != null ? chatArea.getCurrentActiveChat() : "";
-}
-
-public HBox createItems(String name, boolean isSelected) {
-    HBox leftSection = new HBox(15, new Circle(20, Color.GRAY), new Label(name));
-    leftSection.setAlignment(Pos.CENTER_LEFT);
-    HBox.setHgrow(leftSection, Priority.ALWAYS);
-
-    StackPane badgeContainer = new StackPane();
-    badgeContainer.setVisible(false); 
-    
-    Circle badgeCircle = new Circle(10, Color.RED);
-    Label badgeLabel = new Label("0");
-    badgeLabel.setStyle("-fx-text-fill: white; -fx-font-size: 11px; -fx-font-weight: bold;");
-    badgeContainer.getChildren().addAll(badgeCircle, badgeLabel);
-
-    badgeLabels.put(name, badgeLabel);
-    badgeContainers.put(name, badgeContainer);
-
-    HBox item = new HBox();
-    item.setAlignment(Pos.CENTER_LEFT);
-    item.setPadding(new Insets(10));
-    item.setStyle(isSelected ? "-fx-background-color: #eef2f9;" : "-fx-background-color: white;");
-    
-    item.getChildren().addAll(leftSection, badgeContainer);
-    return item;
-}
-
-    private void addContactToList(String contact) {
-        HBox contactItem = createItems(contact, false);
-        contactItem.setOnMouseEntered(e -> {
-            if (!contactItem.getStyle().contains("#eef2f9")) {
-                contactItem.setStyle("-fx-background-color: #f8f9fa; -fx-cursor: hand;");
-            }
-        });
-
-        contactItem.setOnMouseExited(e -> {
-            if (!contactItem.getStyle().contains("#eef2f9")) {
-                contactItem.setStyle("-fx-background-color: white;");
-            }
-        });
-        contactItem.setOnMouseClicked(e -> handleContactClick(contact, contactItem));
-        accountsList.getChildren().add(contactItem);
+    private void addSectionHeader(String title) {
+        Label lbl = new Label(title);
+        lbl.setStyle("-fx-font-weight: bold; -fx-text-fill: #555; -fx-font-size: 12px;");
+        lbl.setPadding(new Insets(10, 10, 4, 10));
+        accountsList.getChildren().add(lbl);
     }
 
-    public void refreshContactList(String searchText, java.util.ArrayList<String> allContacts, String User) {
-        accountsList.getChildren().clear();
-        accountsList.getChildren().add(generalItem);
-        for (String contact : allContacts) {
-            if (!contact.equalsIgnoreCase(User) && !contact.equalsIgnoreCase("General")
-                    && contact.toLowerCase().contains(searchText.toLowerCase())) {
-                addContactToList(contact);
-            }
-        }
+    private HBox createChatRow(String name) {
+        HBox left = new HBox(12, new Circle(18, Color.GRAY), new Label(name));
+        left.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(left, Priority.ALWAYS);
+
+        StackPane badgeContainer = new StackPane();
+        int count = unreadCounters.getOrDefault(name, 0);
+        badgeContainer.setVisible(count > 0);
+        Circle badgeCircle = new Circle(10, Color.RED);
+        Label badgeLabel = new Label(String.valueOf(count));
+        badgeLabel.setStyle("-fx-text-fill: white; -fx-font-size: 11px; -fx-font-weight: bold;");
+        badgeContainer.getChildren().addAll(badgeCircle, badgeLabel);
+
+        badgeLabels.put(name, badgeLabel);
+        badgeContainers.put(name, badgeContainer);
+
+        HBox row = new HBox(left, badgeContainer);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(10));
+        row.setStyle("-fx-background-color: white; -fx-cursor: hand;");
+        row.setOnMouseClicked(e -> openChatWith(name));
+        return row;
     }
 
-    public VBox getLeftSide() {
-        return leftSide;
+    private HBox createSingleActionRow(String name, String btnText, Runnable action) {
+        Label lbl = new Label(name);
+        HBox.setHgrow(lbl, Priority.ALWAYS);
+        Button btn = new Button(btnText);
+        btn.setOnAction(e -> action.run());
+        HBox row = new HBox(10, new Circle(14, Color.LIGHTBLUE), lbl, btn);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(8, 10, 8, 10));
+        row.setStyle("-fx-background-color: white;");
+        return row;
     }
 
-    public VBox getAccountsList() {
-        return accountsList;
+    private HBox createActionRow(String name, String btn1Text, String btn2Text, Runnable a1, Runnable a2) {
+        Label lbl = new Label(name);
+        HBox.setHgrow(lbl, Priority.ALWAYS);
+        Button btn1 = new Button(btn1Text);
+        Button btn2 = new Button(btn2Text);
+        btn1.setOnAction(e -> a1.run());
+        btn2.setOnAction(e -> a2.run());
+        HBox row = new HBox(6, new Circle(14, Color.LIGHTBLUE), lbl, btn1, btn2);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(8, 10, 8, 10));
+        row.setStyle("-fx-background-color: white;");
+        return row;
     }
 
-    public VBox getRoot() {
-
-        return leftSide;
+    private HBox createThreeActionRow(String name, String b1, String b2, String b3, Runnable a1, Runnable a2, Runnable a3) {
+        Label lbl = new Label(name);
+        HBox.setHgrow(lbl, Priority.ALWAYS);
+        Button btn1 = new Button(b1);
+        Button btn2 = new Button(b2);
+        Button btn3 = new Button(b3);
+        btn1.setOnAction(e -> a1.run());
+        btn2.setOnAction(e -> a2.run());
+        btn3.setOnAction(e -> a3.run());
+        HBox row = new HBox(4, new Circle(14, Color.LIGHTBLUE), lbl, btn1, btn2, btn3);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(8, 10, 8, 10));
+        row.setStyle("-fx-background-color: white;");
+        return row;
     }
+
+    public VBox getRoot() { return leftSide; }
 }
